@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.LocalActivity
+
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
@@ -1075,6 +1077,7 @@ fun SettingsScreen(
 ) {
     BackHandler { onBack() }
     val context = LocalContext.current
+    val settingsActivity = LocalActivity.current
 
     val sendTestNotification: () -> Unit = {
         val sent = NotificationHelper.showMorningDarshanNotification(
@@ -1619,6 +1622,18 @@ fun SettingsScreen(
                         }
                         Spacer(modifier = Modifier.height(10.dp))
 
+                        if (AdMobManager.privacyOptionsRequired) {
+                            TextButton(onClick = {
+                                settingsActivity?.let { AdMobManager.showPrivacyOptions(it) }
+                            }) {
+                                Text(when (currentLanguage) {
+                                    "en" -> "Ad privacy choices"
+                                    "hi" -> "विज्ञापन गोपनीयता विकल्प"
+                                    else -> "જાહેરાત ગોપનીયતા વિકલ્પો"
+                                })
+                            }
+                        }
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1629,7 +1644,7 @@ fun SettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("ગોપનીયતા નીતિ (Privacy Policy)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                                Text("૧૦૦% સ્થાનિક સ્ટોરેજ, કોઈ ડેટા ટ્રેકિંગ નહીં", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("જાહેરાતો, માહિતી અને ગોપનીયતા વિશે જાણો", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, tint = SaffronPrimary, modifier = Modifier.size(18.dp))
                         }

@@ -9,10 +9,12 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -38,6 +40,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -79,24 +82,22 @@ import com.google.android.libraries.ads.mobile.sdk.nativead.NativeAdView
 fun BannerAdView(
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    var isAdLoaded by remember { mutableStateOf(false) }
+    if (!AdMobManager.adsAllowed) return
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 50.dp, max = 68.dp)
+            .heightIn(min = 50.dp)
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
             .testTag("banner_ad_container"),
         contentAlignment = Alignment.Center
     ) {
+        val widthDp = maxWidth.value.toInt().coerceAtLeast(1)
         AndroidView(
             modifier = Modifier.fillMaxWidth(),
             factory = { ctx ->
                 val adView = AdView(ctx)
                 try {
-                    val dm = ctx.resources.displayMetrics
-                    val widthDp = (dm.widthPixels / dm.density).toInt()
                     val adSize = try {
                         AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(ctx, widthDp)
                     } catch (_: Exception) {
@@ -108,7 +109,6 @@ fun BannerAdView(
                         request,
                         object : AdLoadCallback<BannerAd> {
                             override fun onAdLoaded(ad: BannerAd) {
-                                isAdLoaded = true
                                 Log.d("BannerAdView", "Next-Gen BannerAd successfully displayed")
                             }
 
@@ -164,13 +164,27 @@ fun NativeAdCard(
     val context = LocalContext.current
     var nativeAd by remember { mutableStateOf<NativeAd?>(null) }
 
-    LaunchedEffect(Unit) {
-        AdMobManager.loadNativeAd(context) { ad ->
-            nativeAd = ad
+    val adsAllowed = AdMobManager.adsAllowed
+    DisposableEffect(context, adsAllowed) {
+        var disposed = false
+        var ownedAd: NativeAd? = null
+        if (adsAllowed) {
+            AdMobManager.loadNativeAd(context) { ad ->
+                if (disposed) ad.destroy()
+                else {
+                    ownedAd = ad
+                    nativeAd = ad
+                }
+            }
+        }
+        onDispose {
+            disposed = true
+            ownedAd?.destroy()
+            nativeAd = null
         }
     }
 
-    if (nativeAd == null) {
+    if (!adsAllowed || nativeAd == null) {
         return
     }
 
@@ -209,13 +223,27 @@ fun InlineNativeAd(
     val context = LocalContext.current
     var nativeAd by remember { mutableStateOf<NativeAd?>(null) }
 
-    LaunchedEffect(Unit) {
-        AdMobManager.loadNativeAd(context) { ad ->
-            nativeAd = ad
+    val adsAllowed = AdMobManager.adsAllowed
+    DisposableEffect(context, adsAllowed) {
+        var disposed = false
+        var ownedAd: NativeAd? = null
+        if (adsAllowed) {
+            AdMobManager.loadNativeAd(context) { ad ->
+                if (disposed) ad.destroy()
+                else {
+                    ownedAd = ad
+                    nativeAd = ad
+                }
+            }
+        }
+        onDispose {
+            disposed = true
+            ownedAd?.destroy()
+            nativeAd = null
         }
     }
 
-    if (nativeAd == null) {
+    if (!adsAllowed || nativeAd == null) {
         return
     }
 
@@ -285,6 +313,15 @@ private fun createNativeAdView(context: Context, ad: NativeAd, isCompact: Boolea
     headerRow.addView(advertiserText)
     rootLayout.addView(headerRow)
 
+    val iconView = ImageView(context).apply {
+        setImageDrawable(ad.icon?.drawable)
+        visibility = if (ad.icon == null) View.GONE else View.VISIBLE
+        val size = (48 * context.resources.displayMetrics.density).toInt()
+        layoutParams = LinearLayout.LayoutParams(size, size)
+    }
+    rootLayout.addView(iconView)
+    nativeAdView.iconView = iconView
+
     // Row 2: Headline
     val headlineText = TextView(context).apply {
         text = ad.headline ?: ""
@@ -308,23 +345,17 @@ private fun createNativeAdView(context: Context, ad: NativeAd, isCompact: Boolea
 
     // MediaView for Next-Gen NativeAdView
     val mediaView = MediaView(context).apply {
-        if (isCompact) {
-            visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(0, 0)
-        } else {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                160
-            ).apply {
-                bottomMargin = 10
-            }
-        }
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            (160 * context.resources.displayMetrics.density).toInt()
+        ).apply { bottomMargin = (10 * context.resources.displayMetrics.density).toInt() }
     }
     rootLayout.addView(mediaView)
 
     // Call To Action Button
     val ctaButton = Button(context).apply {
-        text = ad.callToAction ?: "વિઝિટ કરો"
+        text = ad.callToAction ?: ""
+        visibility = if (ad.callToAction.isNullOrEmpty()) View.GONE else View.VISIBLE
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
         setTypeface(null, Typeface.BOLD)
         setTextColor(android.graphics.Color.WHITE)

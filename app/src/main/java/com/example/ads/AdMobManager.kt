@@ -5,6 +5,10 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.google.android.ump.ConsentInformation
 import com.example.services.AdMobService
 import com.google.android.libraries.ads.mobile.sdk.MobileAds
 import com.google.android.libraries.ads.mobile.sdk.appopen.AppOpenAd
@@ -50,6 +54,38 @@ object AdMobManager {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var isInitialized = false
+    private var isSdkInitializing = false
+    private var isFullScreenShowing = false
+    private var isPrivacyFormShowing = false
+    var adsAllowed by mutableStateOf(false)
+        private set
+    var privacyOptionsRequired by mutableStateOf(false)
+        private set
+
+    private fun updateConsentState(context: Context) {
+        val info = UserMessagingPlatform.getConsentInformation(context)
+        privacyOptionsRequired = info.privacyOptionsRequirementStatus ==
+            ConsentInformation.PrivacyOptionsRequirementStatus.REQUIRED
+        adsAllowed = isInitialized && info.canRequestAds()
+    }
+
+    fun showPrivacyOptions(activity: Activity) {
+        if (activity.isFinishing || activity.isDestroyed || isPrivacyFormShowing || isFullScreenShowing) return
+        isPrivacyFormShowing = true
+        UserMessagingPlatform.showPrivacyOptionsForm(activity) { error ->
+            isPrivacyFormShowing = false
+            updateConsentState(activity)
+            if (error != null) Log.w(TAG, "Privacy options: ${error.message}")
+            if (!adsAllowed) {
+                appOpenAd?.destroy()
+                appOpenAd = null
+                interstitialAd?.destroy()
+                interstitialAd = null
+                rewardedAd?.destroy()
+                rewardedAd = null
+            }
+        }
+    }
 
     // App Open background tracking
     private var appBackgroundTimestampMs = 0L
@@ -80,9 +116,6 @@ object AdMobManager {
     private var isRewardedLoading = false
     private val rewardedLoadListeners = mutableListOf<Pair<(() -> Unit)?, ((String) -> Unit)?>>()
 
-    // Preloaded Native Ad State for quick list rendering
-    private var cachedNativeAd: NativeAd? = null
-    private var isNativeLoading = false
 
     fun setAudioPlaying(playing: Boolean) {
         isAudioPlaying = playing
@@ -102,11 +135,6 @@ object AdMobManager {
      * Initializes the Next-Gen Mobile Ads SDK with UMP Consent handling.
      */
     fun initialize(activity: Activity, onInitialized: () -> Unit = {}) {
-        if (isInitialized) {
-            onInitialized()
-            return
-        }
-
         try {
             val consentInfo = UserMessagingPlatform.getConsentInformation(activity)
             val params = ConsentRequestParameters.Builder().build()
@@ -115,7 +143,11 @@ object AdMobManager {
                 activity,
                 params,
                 {
+                    updateConsentState(activity)
+                    isPrivacyFormShowing = true
                     UserMessagingPlatform.loadAndShowConsentFormIfRequired(activity) { formError ->
+                        isPrivacyFormShowing = false
+                        updateConsentState(activity)
                         if (formError != null) {
                             Log.w(TAG, "UMP Consent form error: ${formError.message}")
                         }
@@ -127,6 +159,7 @@ object AdMobManager {
                     }
                 },
                 { consentError ->
+                    updateConsentState(activity)
                     Log.w(TAG, "UMP Consent request failed: ${consentError.message}")
                     if (consentInfo.canRequestAds()) {
                         initNextGenSdk(activity.applicationContext, onInitialized)
@@ -136,16 +169,21 @@ object AdMobManager {
                 }
             )
         } catch (e: Exception) {
-            Log.e(TAG, "Error in initialize", e)
-            initNextGenSdk(activity.applicationContext, onInitialized)
+            isPrivacyFormShowing = false
+            adsAllowed = false
+            Log.e(TAG, "Consent initialization failed; ads remain disabled", e)
+            onInitialized()
         }
     }
 
     private fun initNextGenSdk(appContext: Context, onInitialized: () -> Unit) {
         if (isInitialized) {
+            updateConsentState(appContext)
             onInitialized()
             return
         }
+        if (isSdkInitializing) return
+        isSdkInitializing = true
         try {
             val reqConfig = RequestConfiguration.Builder().build()
 
@@ -155,11 +193,16 @@ object AdMobManager {
 
             MobileAds.initialize(appContext, initConfig) { status ->
                 Log.d(TAG, "Google Next-Gen Mobile Ads initialized: $status")
-                isInitialized = true
-                preloadAds(appContext)
-                mainHandler.post { onInitialized() }
+                mainHandler.post {
+                    isSdkInitializing = false
+                    isInitialized = true
+                    updateConsentState(appContext)
+                    if (adsAllowed) preloadAds(appContext)
+                    onInitialized()
+                }
             }
         } catch (e: Exception) {
+            isSdkInitializing = false
             Log.e(TAG, "Next-Gen Mobile Ads initialization failed", e)
             mainHandler.post { onInitialized() }
         }
@@ -169,7 +212,6 @@ object AdMobManager {
         loadAppOpenAd(context)
         loadInterstitialAd(context)
         loadRewardedAd(context)
-        loadNativeAd(context)
     }
 
     // =========================================================================
@@ -177,6 +219,7 @@ object AdMobManager {
     // =========================================================================
 
     fun loadAppOpenAd(context: Context) {
+        if (!adsAllowed) return
         if (appOpenAd != null || isAppOpenLoading) return
         isAppOpenLoading = true
         val request = AdRequest.Builder(AdMobConfig.getAppOpenAdUnitId()).build()
@@ -208,6 +251,7 @@ object AdMobManager {
      * - Suppressed during sacred sessions (audio recitation or active Jap Mala).
      */
     fun onAppForegrounded(activity: Activity) {
+        if (!adsAllowed || isFullScreenShowing || isPrivacyFormShowing) return
         val prefs = activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val hasLaunchedBefore = prefs.getBoolean(KEY_FIRST_LAUNCH_DONE, false)
         if (!hasLaunchedBefore) {
@@ -241,7 +285,7 @@ object AdMobManager {
             onComplete()
             return
         }
-        if (isSacredSessionActive()) {
+        if (!adsAllowed || isFullScreenShowing || isPrivacyFormShowing || isSacredSessionActive()) {
             Log.d(TAG, "Sacred devotional session active; suppressing App Open ad")
             onComplete()
             return
@@ -263,6 +307,8 @@ object AdMobManager {
 
         ad.adEventCallback = object : AppOpenAdEventCallback {
             override fun onAdDismissedFullScreenContent() {
+                isFullScreenShowing = false
+                appBackgroundTimestampMs = 0L
                 Log.d(TAG, "Next-Gen App Open Ad dismissed")
                 appOpenAd = null
                 lastAppOpenShowTimeMs = System.currentTimeMillis()
@@ -271,6 +317,8 @@ object AdMobManager {
             }
 
             override fun onAdFailedToShowFullScreenContent(error: FullScreenContentError) {
+                isFullScreenShowing = false
+                appBackgroundTimestampMs = 0L
                 Log.w(TAG, "Next-Gen App Open Ad failed to show: ${error.message}")
                 appOpenAd = null
                 loadAppOpenAd(activity.applicationContext)
@@ -278,6 +326,8 @@ object AdMobManager {
             }
         }
 
+        isFullScreenShowing = true
+        appOpenAd = null
         ad.show(activity)
     }
 
@@ -286,6 +336,7 @@ object AdMobManager {
     // =========================================================================
 
     fun loadInterstitialAd(context: Context) {
+        if (!adsAllowed) return
         if (interstitialAd != null || isInterstitialLoading) return
         isInterstitialLoading = true
         val request = AdRequest.Builder(AdMobConfig.getInterstitialAdUnitId()).build()
@@ -312,11 +363,11 @@ object AdMobManager {
      * Respects 35s cooldown, never blocks navigation, and never interrupts sacred audio/Jap Mala.
      */
     fun showInterstitialAd(activity: Activity?, onComplete: () -> Unit) {
-        if (activity == null || activity.isFinishing || activity.isDestroyed) {
+        if (activity == null || activity.isFinishing || activity.isDestroyed || !adsAllowed || isFullScreenShowing || isPrivacyFormShowing) {
             onComplete()
             return
         }
-        if (isSacredSessionActive()) {
+        if (!adsAllowed || isFullScreenShowing || isPrivacyFormShowing || isSacredSessionActive()) {
             onComplete()
             return
         }
@@ -336,6 +387,8 @@ object AdMobManager {
 
         ad.adEventCallback = object : InterstitialAdEventCallback {
             override fun onAdDismissedFullScreenContent() {
+                isFullScreenShowing = false
+                appBackgroundTimestampMs = 0L
                 Log.d(TAG, "Next-Gen Interstitial Ad dismissed")
                 interstitialAd = null
                 lastInterstitialShowTimeMs = System.currentTimeMillis()
@@ -344,6 +397,8 @@ object AdMobManager {
             }
 
             override fun onAdFailedToShowFullScreenContent(error: FullScreenContentError) {
+                isFullScreenShowing = false
+                appBackgroundTimestampMs = 0L
                 Log.w(TAG, "Next-Gen Interstitial Ad failed to show: ${error.message}")
                 interstitialAd = null
                 loadInterstitialAd(activity.applicationContext)
@@ -351,6 +406,8 @@ object AdMobManager {
             }
         }
 
+        isFullScreenShowing = true
+        interstitialAd = null
         ad.show(activity)
     }
 
@@ -367,6 +424,10 @@ object AdMobManager {
         onLoaded: (() -> Unit)? = null,
         onFailed: ((String) -> Unit)? = null
     ) {
+        if (!adsAllowed) {
+            mainHandler.post { onFailed?.invoke("Ads are not available until consent and initialization complete.") }
+            return
+        }
         if (rewardedAd != null) {
             mainHandler.post { onLoaded?.invoke() }
             return
@@ -436,7 +497,7 @@ object AdMobManager {
         onUnlocked: () -> Unit,
         onDismissedWithoutReward: (reason: String) -> Unit
     ) {
-        if (activity == null || activity.isFinishing || activity.isDestroyed) {
+        if (activity == null || activity.isFinishing || activity.isDestroyed || !adsAllowed || isFullScreenShowing || isPrivacyFormShowing) {
             mainHandler.post { onDismissedWithoutReward(AppStrings.bonusAudioAdUnavailable(lang)) }
             return
         }
@@ -453,12 +514,15 @@ object AdMobManager {
 
         // CONSUME IMMEDIATELY to prevent double-showing or reuse of consumed ad
         rewardedAd = null
+        isFullScreenShowing = true
 
         var rewardConfirmed = false
         var isRewardGranted = false
 
         ad.adEventCallback = object : RewardedAdEventCallback {
             override fun onAdDismissedFullScreenContent() {
+                isFullScreenShowing = false
+                appBackgroundTimestampMs = 0L
                 Log.d(TAG, "Next-Gen Rewarded Ad dismissed. Confirmed: $rewardConfirmed")
                 // Automatically reload next Rewarded Ad after previous is dismissed
                 loadRewardedAd(activity.applicationContext)
@@ -474,6 +538,8 @@ object AdMobManager {
             }
 
             override fun onAdFailedToShowFullScreenContent(error: FullScreenContentError) {
+                isFullScreenShowing = false
+                appBackgroundTimestampMs = 0L
                 Log.w(TAG, "Next-Gen Rewarded Ad failed to show: ${error.message}")
                 loadRewardedAd(activity.applicationContext)
                 mainHandler.post {
@@ -498,7 +564,7 @@ object AdMobManager {
         onBonusGranted: () -> Unit,
         onDismissedWithoutReward: (reason: String) -> Unit
     ) {
-        if (activity == null || activity.isFinishing || activity.isDestroyed) {
+        if (activity == null || activity.isFinishing || activity.isDestroyed || !adsAllowed || isFullScreenShowing || isPrivacyFormShowing) {
             mainHandler.post { onDismissedWithoutReward(AppStrings.bonusAudioAdUnavailable(lang)) }
             return
         }
@@ -513,11 +579,14 @@ object AdMobManager {
         }
 
         rewardedAd = null
+        isFullScreenShowing = true
         var rewardConfirmed = false
         var isRewardGranted = false
 
         ad.adEventCallback = object : RewardedAdEventCallback {
             override fun onAdDismissedFullScreenContent() {
+                isFullScreenShowing = false
+                appBackgroundTimestampMs = 0L
                 loadRewardedAd(activity.applicationContext)
                 mainHandler.post {
                     if (rewardConfirmed && !isRewardGranted) {
@@ -530,6 +599,8 @@ object AdMobManager {
             }
 
             override fun onAdFailedToShowFullScreenContent(error: FullScreenContentError) {
+                isFullScreenShowing = false
+                appBackgroundTimestampMs = 0L
                 Log.w(TAG, "Mala Rewarded Ad failed to show: ${error.message}")
                 loadRewardedAd(activity.applicationContext)
                 mainHandler.post {
@@ -554,7 +625,7 @@ object AdMobManager {
         onUnlocked: () -> Unit,
         onDismissedWithoutReward: (reason: String) -> Unit
     ) {
-        if (activity == null || activity.isFinishing || activity.isDestroyed) {
+        if (activity == null || activity.isFinishing || activity.isDestroyed || !adsAllowed || isFullScreenShowing || isPrivacyFormShowing) {
             mainHandler.post { onDismissedWithoutReward(AppStrings.bonusAudioAdUnavailable(lang)) }
             return
         }
@@ -569,11 +640,14 @@ object AdMobManager {
         }
 
         rewardedAd = null
+        isFullScreenShowing = true
         var rewardConfirmed = false
         var isRewardGranted = false
 
         ad.adEventCallback = object : RewardedAdEventCallback {
             override fun onAdDismissedFullScreenContent() {
+                isFullScreenShowing = false
+                appBackgroundTimestampMs = 0L
                 loadRewardedAd(activity.applicationContext)
                 mainHandler.post {
                     if (rewardConfirmed && !isRewardGranted) {
@@ -586,6 +660,8 @@ object AdMobManager {
             }
 
             override fun onAdFailedToShowFullScreenContent(error: FullScreenContentError) {
+                isFullScreenShowing = false
+                appBackgroundTimestampMs = 0L
                 Log.w(TAG, "Wallpaper Rewarded Ad failed to show: ${error.message}")
                 loadRewardedAd(activity.applicationContext)
                 mainHandler.post {
@@ -604,38 +680,27 @@ object AdMobManager {
     // 4. NATIVE ADS
     // =========================================================================
 
+    // Each placement owns a separate ad and destroys it when leaving composition.
     fun loadNativeAd(context: Context, onLoaded: ((NativeAd) -> Unit)? = null) {
-        if (cachedNativeAd != null) {
-            onLoaded?.invoke(cachedNativeAd!!)
-            return
-        }
-        if (isNativeLoading) return
-        isNativeLoading = true
-
+        if (!adsAllowed || onLoaded == null) return
         val request = NativeAdRequest.Builder(
             AdMobConfig.getNativeAdUnitId(),
             listOf(NativeAd.NativeAdType.NATIVE)
         ).build()
-
-        NativeAdLoader.load(
-            request,
-            object : NativeAdLoaderCallback {
-                override fun onNativeAdLoaded(ad: NativeAd) {
-                    Log.d(TAG, "Next-Gen Native Ad loaded successfully")
-                    cachedNativeAd = ad
-                    isNativeLoading = false
-                    mainHandler.post { onLoaded?.invoke(ad) }
-                }
-
-                override fun onAdFailedToLoad(error: LoadAdError) {
-                    Log.w(TAG, "Next-Gen Native Ad failed to load: ${error.message}")
-                    isNativeLoading = false
+        NativeAdLoader.load(request, object : NativeAdLoaderCallback {
+            override fun onNativeAdLoaded(ad: NativeAd) {
+                mainHandler.post {
+                    if (adsAllowed) {
+                        Log.d(TAG, "Next-Gen Native Ad loaded successfully")
+                        onLoaded(ad)
+                    } else ad.destroy()
                 }
             }
-        )
+            override fun onAdFailedToLoad(error: LoadAdError) {
+                Log.w(TAG, "Next-Gen Native Ad failed to load: ${error.message}")
+            }
+        })
     }
-
-    fun getCachedNativeAd(): NativeAd? = cachedNativeAd
 
     /**
      * Backward-compatible helper for transitions between sub-screens.

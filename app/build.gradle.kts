@@ -16,18 +16,18 @@ android {
     applicationId = "com.aistudio.bhaktisagar.gjdwkp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = 2
+    versionName = "1.0.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"
+    manifestPlaceholders["admobAppId"] = "ca-app-pub-4890481636897653~2027648440"
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
   // and updating Android apps in AI Studio.
   signingConfigs {
     create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
+      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/bhakti-sagar-new-upload.jks"
       storeFile = file(keystorePath)
       storePassword = System.getenv("STORE_PASSWORD")
       keyAlias = "upload"
@@ -58,9 +58,9 @@ android {
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
-      manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"
-      buildConfigField("String", "ADMOB_APP_ID", "\"ca-app-pub-3940256099942544~3347511713\"")
-      buildConfigField("Boolean", "IS_ADMOB_TEST", "true")
+      manifestPlaceholders["admobAppId"] = "ca-app-pub-4890481636897653~2027648440"
+      buildConfigField("String", "ADMOB_APP_ID", "\"ca-app-pub-4890481636897653~2027648440\"")
+      buildConfigField("Boolean", "IS_ADMOB_TEST", "false")
     }
   }
   compileOptions {

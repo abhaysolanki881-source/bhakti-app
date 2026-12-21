@@ -20,3 +20,14 @@ debug.keystore
 *.keystore
 public/assets/aistudio/*.zip
 
+
+# Local signing credentials and private keys
+.env.*
+!.env.example
+keystore.properties
+signing.properties
+credentials.properties
+*.jceks
+*.p12
+*.pfx
+*.key

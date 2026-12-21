@@ -2,6 +2,7 @@ package com.example
 
 import android.app.Activity
 import android.os.Bundle
+import androidx.activity.compose.LocalActivity
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -156,7 +157,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun BhaktiAppContent(viewModel: BhaktiViewModel) {
-    val activity = LocalContext.current as? Activity
+    val activity = LocalActivity.current
     val currentTab by viewModel.currentTab.collectAsStateWithLifecycle()
     val activeSubScreen by viewModel.activeSubScreen.collectAsStateWithLifecycle()
     val audioState by viewModel.audioPlayerState.collectAsStateWithLifecycle()

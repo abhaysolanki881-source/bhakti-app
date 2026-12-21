@@ -1,0 +1,21 @@
+{
+  "application_id": "com.aistudio.bhaktisagar.gjdwkp",
+  "version_code": 2,
+  "version_name": "1.0.1",
+  "aab_size_bytes": 55153995,
+  "aab_sha256": "D5DC4DC333540DE00D6E4F369AAFE6DF7C39843272CBAA9AED15EFE5ECF2A8B4",
+  "certificate_sha256": "F4:EC:29:E8:E6:C3:49:8D:08:6C:79:FB:DA:E2:6F:0A:31:FA:9F:7D:86:4E:C6:5E:DF:CA:DF:EB:CF:68:BD:51",
+  "unit_tests": {
+    "total": 17,
+    "failures": 0,
+    "errors": 0
+  },
+  "lint": {
+    "errors": 0,
+    "warnings": 58
+  },
+  "artifact_name": "app-release.aab",
+  "artifact_in_repository": false,
+  "console_certificate_comparison": "Pending until upload key activation",
+  "uploaded_to_google_play": false
+}

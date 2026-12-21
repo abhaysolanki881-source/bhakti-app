@@ -64,8 +64,8 @@ class ExampleRobolectricTest {
   fun `test AdMobConfig rewarded ad unit IDs are correct`() {
     // Production Rewarded ID
     assertEquals("ca-app-pub-4890481636897653/2329086681", com.example.ads.AdMobConfig.PROD_REWARDED_AD_UNIT_ID)
-    // Google Official Test Rewarded ID
-    assertEquals("ca-app-pub-3940256099942544/5224354917", com.example.ads.AdMobConfig.TEST_REWARDED_AD_UNIT_ID)
+    // Active publisher Rewarded ID
+    assertEquals("ca-app-pub-4890481636897653/2329086681", com.example.ads.AdMobConfig.getRewardedAdUnitId())
     // Production App ID
     assertEquals("ca-app-pub-4890481636897653~2027648440", com.example.ads.AdMobConfig.PROD_APP_ID)
 
@@ -154,7 +154,7 @@ class ExampleRobolectricTest {
     assertEquals("ca-app-pub-4890481636897653/6843046766", com.example.ads.AdMobConfig.PROD_NATIVE_AD_UNIT_ID)
     assertEquals("ca-app-pub-4890481636897653/2329086681", com.example.ads.AdMobConfig.PROD_REWARDED_AD_UNIT_ID)
 
-    assertTrue("Debug tests must run in test mode", com.example.ads.AdMobConfig.isTestMode)
-    assertEquals(com.example.ads.AdMobConfig.TEST_REWARDED_AD_UNIT_ID, com.example.ads.AdMobConfig.getRewardedAdUnitId())
+    org.junit.Assert.assertFalse("All builds use the publisher IDs", com.example.ads.AdMobConfig.isTestMode)
+    assertEquals(com.example.ads.AdMobConfig.PROD_REWARDED_AD_UNIT_ID, com.example.ads.AdMobConfig.getRewardedAdUnitId())
   }
 }
