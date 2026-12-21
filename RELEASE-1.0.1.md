@@ -29,3 +29,13 @@ Private keystores, local credential files, and signed application binaries are n
 ## Upload hold
 
 The new upload key becomes active on December 23, 2026 at 1:59 PM in the timezone shown in Play Console. Keep the Google Play Console UPLOAD certificate comparison pending until activation. Do not upload, submit, or publish to Google Play without explicit approval.
+
+## Startup reliability and size update
+
+On process startup, a branded loading screen waits for all five initial ad requests to settle, with an eight-second fallback. Consent is still required before ad requests; failure/no-fill/timeout cannot block startup indefinitely. Subsequent screen navigation is not gated. Native and banner startup caches transfer ownership once and expire after one hour. Cold-start completion does not automatically show a late full-screen ad.
+
+Initialization callbacks are retained while consent/SDK initialization is in flight. Ad-load state changes are posted to the main thread. Warm-start timing uses a monotonic clock and consumes each background interval once, preventing an old quick-return interval from triggering an ad on rotation.
+
+Release PNG crunching is enabled, and redundant blanket keep rules for directly referenced app ad/service classes and SDK APIs are removed. SDK consumer rules and existing ViewModel/Room/data safeguards remain. Audio, image source assets, UI features, and stored data schemas are unchanged.
+
+The signed AAB fingerprint in `release/1.0.1/verification.json` belongs to the previous release candidate (`a527cf7`), not these new startup changes. Build validation for this update is recorded separately. A new signed release is required before distributing this source update.

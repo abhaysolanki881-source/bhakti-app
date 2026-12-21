@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.platform.LocalContext
+import com.example.ui.components.StartupLoadingScreen
 import com.example.ads.AdMobManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -98,18 +99,22 @@ class MainActivity : ComponentActivity() {
             viewModel.onInternetLost()
         }
         viewModel.resetHomeDarshanToToday()
+    }
+
+    override fun onStart() {
+        super.onStart()
         AdMobManager.onAppForegrounded(this)
     }
 
-    override fun onPause() {
-        super.onPause()
-        AdMobManager.onAppBackgrounded()
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) AdMobManager.onAppBackgrounded()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        AdMobManager.initialize(this)
+        AdMobManager.prepareStartup(this)
         setContent {
             val isDarkTheme by viewModel.isDarkTheme.collectAsStateWithLifecycle()
             val currentLanguage by viewModel.currentLanguage.collectAsStateWithLifecycle()
@@ -137,10 +142,14 @@ class MainActivity : ComponentActivity() {
                     androidx.compose.runtime.LaunchedEffect(isOnline) {
                         if (!isOnline) {
                             viewModel.onInternetLost()
+                        } else if (!AdMobManager.adsAllowed) {
+                            AdMobManager.initialize(this@MainActivity)
                         }
                     }
 
-                    if (!isOnline) {
+                    if (isOnline && !AdMobManager.startupComplete) {
+                        StartupLoadingScreen(currentLanguage)
+                    } else if (!isOnline) {
                         NoInternetScreen(
                             onRetry = {
                                 viewModel.retryConnection()

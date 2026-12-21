@@ -4,6 +4,10 @@ import android.app.Activity
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import java.lang.ref.WeakReference
+import com.google.android.libraries.ads.mobile.sdk.banner.AdSize
+import com.google.android.libraries.ads.mobile.sdk.banner.BannerAdRequest
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +57,66 @@ object AdMobManager {
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private const val STARTUP_TIMEOUT_MS = 8_000L
+    private const val CACHE_MAX_AGE_MS = 60 * 60 * 1000L
+    private val startupGate = StartupAdGate()
+    var startupComplete by mutableStateOf(false)
+        private set
+    private var startupBannerWidthDp = 0
+    private val startupTimeout = Runnable { finishStartup("deadline") }
+    private val bannerCache = SingleUseAdCache<BannerAd>(CACHE_MAX_AGE_MS, SystemClock::elapsedRealtime) { it.destroy() }
+    private val nativeCache = SingleUseAdCache<NativeAd>(CACHE_MAX_AGE_MS, SystemClock::elapsedRealtime) { it.destroy() }
+    private var isConsentInitializing = false
+    private var initializationActivity = WeakReference<Activity>(null)
+    private val initializationCallbacks = mutableListOf<() -> Unit>()
+
+    fun prepareStartup(activity: Activity) {
+        initializationActivity = WeakReference(activity)
+        if (!startStartupDeadline()) return
+        val metrics = activity.resources.displayMetrics
+        startupBannerWidthDp = ((metrics.widthPixels / metrics.density).toInt() - 32).coerceAtLeast(1)
+        initialize(activity) {
+            if (!adsAllowed) finishStartup("ads unavailable")
+        }
+    }
+
+    internal fun startStartupDeadline(): Boolean {
+        if (!startupGate.start()) return false
+        mainHandler.postDelayed(startupTimeout, STARTUP_TIMEOUT_MS)
+        return true
+    }
+
+    private fun finishStartup(reason: String) {
+        if (!startupGate.finish()) return
+        mainHandler.removeCallbacks(startupTimeout)
+        startupComplete = true
+        Log.d(TAG, "Startup loading finished: $reason")
+    }
+
+    private fun settleStartup(format: StartupAdFormat) {
+        if (startupGate.settle(format)) {
+            mainHandler.removeCallbacks(startupTimeout)
+            startupComplete = true
+            Log.d(TAG, "Startup ad requests settled")
+        }
+    }
+
+    fun takeStartupBanner(widthDp: Int): BannerAd? {
+        val ad = bannerCache.take() ?: return null
+        if (!adsAllowed || widthDp != startupBannerWidthDp) {
+            ad.destroy()
+            return null
+        }
+        return ad
+    }
+
+    private fun finishInitialization() {
+        isConsentInitializing = false
+        val callbacks = initializationCallbacks.toList()
+        initializationCallbacks.clear()
+        callbacks.forEach { it() }
+    }
+
     private var isInitialized = false
     private var isSdkInitializing = false
     private var isFullScreenShowing = false
@@ -77,6 +141,8 @@ object AdMobManager {
             updateConsentState(activity)
             if (error != null) Log.w(TAG, "Privacy options: ${error.message}")
             if (!adsAllowed) {
+                bannerCache.clear()
+                nativeCache.clear()
                 appOpenAd?.destroy()
                 appOpenAd = null
                 interstitialAd?.destroy()
@@ -88,7 +154,7 @@ object AdMobManager {
     }
 
     // App Open background tracking
-    private var appBackgroundTimestampMs = 0L
+    private val foregroundTracker = ForegroundTracker(SystemClock::elapsedRealtime)
 
     // Sacred session tracking: strictly protects prayer, audio recitation, and Jap Mala chanting
     @Volatile
@@ -135,44 +201,53 @@ object AdMobManager {
      * Initializes the Next-Gen Mobile Ads SDK with UMP Consent handling.
      */
     fun initialize(activity: Activity, onInitialized: () -> Unit = {}) {
+        initializationActivity = WeakReference(activity)
+        initializationCallbacks.add(onInitialized)
+        if (isInitialized) {
+            updateConsentState(activity)
+            finishInitialization()
+            return
+        }
+        if (isConsentInitializing || isSdkInitializing) return
+        isConsentInitializing = true
         try {
             val consentInfo = UserMessagingPlatform.getConsentInformation(activity)
-            val params = ConsentRequestParameters.Builder().build()
-
+            fun consentFinished() {
+                isPrivacyFormShowing = false
+                val host = initializationActivity.get()
+                if (host == null || host.isFinishing || host.isDestroyed) {
+                    finishInitialization()
+                    return
+                }
+                updateConsentState(host)
+                if (consentInfo.canRequestAds()) {
+                    initNextGenSdk(host.applicationContext) { finishInitialization() }
+                } else finishInitialization()
+            }
             consentInfo.requestConsentInfoUpdate(
-                activity,
-                params,
+                activity, ConsentRequestParameters.Builder().build(),
                 {
-                    updateConsentState(activity)
-                    isPrivacyFormShowing = true
-                    UserMessagingPlatform.loadAndShowConsentFormIfRequired(activity) { formError ->
-                        isPrivacyFormShowing = false
-                        updateConsentState(activity)
-                        if (formError != null) {
-                            Log.w(TAG, "UMP Consent form error: ${formError.message}")
-                        }
-                        if (consentInfo.canRequestAds()) {
-                            initNextGenSdk(activity.applicationContext, onInitialized)
-                        } else {
-                            onInitialized()
+                    val host = initializationActivity.get()
+                    if (host == null || host.isFinishing || host.isDestroyed) {
+                        finishInitialization()
+                    } else {
+                        isPrivacyFormShowing = true
+                        UserMessagingPlatform.loadAndShowConsentFormIfRequired(host) { error ->
+                            if (error != null) Log.w(TAG, "UMP consent form: ${error.message}")
+                            consentFinished()
                         }
                     }
                 },
-                { consentError ->
-                    updateConsentState(activity)
-                    Log.w(TAG, "UMP Consent request failed: ${consentError.message}")
-                    if (consentInfo.canRequestAds()) {
-                        initNextGenSdk(activity.applicationContext, onInitialized)
-                    } else {
-                        onInitialized()
-                    }
+                { error ->
+                    Log.w(TAG, "UMP consent request: ${error.message}")
+                    consentFinished()
                 }
             )
-        } catch (e: Exception) {
+        } catch (error: Exception) {
             isPrivacyFormShowing = false
             adsAllowed = false
-            Log.e(TAG, "Consent initialization failed; ads remain disabled", e)
-            onInitialized()
+            Log.e(TAG, "Consent initialization failed; ads remain disabled", error)
+            finishInitialization()
         }
     }
 
@@ -209,9 +284,62 @@ object AdMobManager {
     }
 
     private fun preloadAds(context: Context) {
-        loadAppOpenAd(context)
-        loadInterstitialAd(context)
-        loadRewardedAd(context)
+        fun attempt(format: StartupAdFormat, load: () -> Unit) {
+            try { load() }
+            catch (error: Exception) {
+                when (format) {
+                    StartupAdFormat.APP_OPEN -> isAppOpenLoading = false
+                    StartupAdFormat.INTERSTITIAL -> isInterstitialLoading = false
+                    StartupAdFormat.REWARDED -> {
+                        isRewardedLoading = false
+                        val listeners = synchronized(rewardedLoadListeners) {
+                            rewardedLoadListeners.toList().also { rewardedLoadListeners.clear() }
+                        }
+                        listeners.forEach { it.second?.invoke("Ad request unavailable.") }
+                    }
+                    else -> Unit
+                }
+                Log.w(TAG, "Startup ad request unavailable: $format", error)
+                settleStartup(format)
+            }
+        }
+        attempt(StartupAdFormat.APP_OPEN) { loadAppOpenAd(context) }
+        attempt(StartupAdFormat.INTERSTITIAL) { loadInterstitialAd(context) }
+        attempt(StartupAdFormat.REWARDED) { loadRewardedAd(context) }
+        attempt(StartupAdFormat.BANNER) { preloadStartupBanner(context) }
+        attempt(StartupAdFormat.NATIVE) {
+            loadNativeAd(context, onFailed = { settleStartup(StartupAdFormat.NATIVE) }) { ad ->
+                nativeCache.put(ad)
+                mainHandler.postDelayed({ nativeCache.clear() }, CACHE_MAX_AGE_MS)
+                settleStartup(StartupAdFormat.NATIVE)
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun preloadStartupBanner(context: Context) {
+        if (!startupGate.started || startupBannerWidthDp <= 0) return
+        try {
+            val size = AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(context, startupBannerWidthDp)
+            BannerAd.load(BannerAdRequest.Builder(AdMobConfig.getBannerAdUnitId(), size).build(),
+                object : AdLoadCallback<BannerAd> {
+                    override fun onAdLoaded(ad: BannerAd) {
+                        mainHandler.post {
+                            if (adsAllowed) {
+                                bannerCache.put(ad)
+                                mainHandler.postDelayed({ bannerCache.clear() }, CACHE_MAX_AGE_MS)
+                            } else ad.destroy()
+                            settleStartup(StartupAdFormat.BANNER)
+                        }
+                    }
+                    override fun onAdFailedToLoad(adError: LoadAdError) {
+                        mainHandler.post { settleStartup(StartupAdFormat.BANNER) }
+                    }
+                })
+        } catch (error: Exception) {
+            Log.w(TAG, "Startup banner unavailable", error)
+            settleStartup(StartupAdFormat.BANNER)
+        }
     }
 
     // =========================================================================
@@ -227,16 +355,23 @@ object AdMobManager {
             request,
             object : AdLoadCallback<AppOpenAd> {
                 override fun onAdLoaded(ad: AppOpenAd) {
-                    Log.d(TAG, "Next-Gen App Open Ad loaded successfully")
-                    appOpenAd = ad
-                    appOpenLoadTimeMs = System.currentTimeMillis()
-                    isAppOpenLoading = false
+                    mainHandler.post {
+                        if (!adsAllowed) { ad.destroy(); isAppOpenLoading = false; settleStartup(StartupAdFormat.APP_OPEN); return@post }
+                        Log.d(TAG, "Next-Gen App Open Ad loaded successfully")
+                        appOpenAd = ad
+                        appOpenLoadTimeMs = SystemClock.elapsedRealtime()
+                        isAppOpenLoading = false
+                        settleStartup(StartupAdFormat.APP_OPEN)
+                    }
                 }
 
                 override fun onAdFailedToLoad(error: LoadAdError) {
-                    Log.w(TAG, "Next-Gen App Open Ad failed to load: ${error.message}")
-                    appOpenAd = null
-                    isAppOpenLoading = false
+                    mainHandler.post {
+                        Log.w(TAG, "Next-Gen App Open Ad failed to load: ${error.message}")
+                        appOpenAd = null
+                        isAppOpenLoading = false
+                        settleStartup(StartupAdFormat.APP_OPEN)
+                    }
                 }
             }
         )
@@ -251,7 +386,7 @@ object AdMobManager {
      * - Suppressed during sacred sessions (audio recitation or active Jap Mala).
      */
     fun onAppForegrounded(activity: Activity) {
-        if (!adsAllowed || isFullScreenShowing || isPrivacyFormShowing) return
+        val backgroundDuration = foregroundTracker.consumeBackgroundDurationMs()
         val prefs = activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val hasLaunchedBefore = prefs.getBoolean(KEY_FIRST_LAUNCH_DONE, false)
         if (!hasLaunchedBefore) {
@@ -260,14 +395,15 @@ object AdMobManager {
             return
         }
 
+        if (!startupComplete || !adsAllowed || isFullScreenShowing || isPrivacyFormShowing) return
+
         // On cold start, do NOT show late ads after user reaches main content
-        if (appBackgroundTimestampMs == 0L) {
+        if (backgroundDuration == null) {
             Log.d(TAG, "Cold start directly into main content: suppressing App Open Ad to avoid late disruption")
             return
         }
 
         // Must have been in background for at least 3 seconds
-        val backgroundDuration = System.currentTimeMillis() - appBackgroundTimestampMs
         if (backgroundDuration < 3000L) {
             Log.d(TAG, "App returned too quickly ($backgroundDuration ms): suppressing App Open Ad")
             return
@@ -277,7 +413,8 @@ object AdMobManager {
     }
 
     fun onAppBackgrounded() {
-        appBackgroundTimestampMs = System.currentTimeMillis()
+        if (isFullScreenShowing || isPrivacyFormShowing) return
+        foregroundTracker.onBackgrounded()
     }
 
     fun showAppOpenAdIfAvailable(activity: Activity, onComplete: () -> Unit) {
@@ -292,9 +429,9 @@ object AdMobManager {
         }
 
         val ad = appOpenAd
-        val currentTime = System.currentTimeMillis()
+        val currentTime = SystemClock.elapsedRealtime()
         val isExpired = (currentTime - appOpenLoadTimeMs) > APP_OPEN_EXPIRY_MS
-        val isInCooldown = (currentTime - lastAppOpenShowTimeMs) < APP_OPEN_COOLDOWN_MS
+        val isInCooldown = lastAppOpenShowTimeMs != 0L && (currentTime - lastAppOpenShowTimeMs) < APP_OPEN_COOLDOWN_MS
 
         if (ad == null || isExpired || isInCooldown) {
             if (ad == null || isExpired) {
@@ -308,17 +445,17 @@ object AdMobManager {
         ad.adEventCallback = object : AppOpenAdEventCallback {
             override fun onAdDismissedFullScreenContent() {
                 isFullScreenShowing = false
-                appBackgroundTimestampMs = 0L
+                foregroundTracker.clear()
                 Log.d(TAG, "Next-Gen App Open Ad dismissed")
                 appOpenAd = null
-                lastAppOpenShowTimeMs = System.currentTimeMillis()
+                lastAppOpenShowTimeMs = SystemClock.elapsedRealtime()
                 loadAppOpenAd(activity.applicationContext)
                 mainHandler.post { onComplete() }
             }
 
             override fun onAdFailedToShowFullScreenContent(error: FullScreenContentError) {
                 isFullScreenShowing = false
-                appBackgroundTimestampMs = 0L
+                foregroundTracker.clear()
                 Log.w(TAG, "Next-Gen App Open Ad failed to show: ${error.message}")
                 appOpenAd = null
                 loadAppOpenAd(activity.applicationContext)
@@ -344,15 +481,22 @@ object AdMobManager {
             request,
             object : AdLoadCallback<InterstitialAd> {
                 override fun onAdLoaded(ad: InterstitialAd) {
-                    Log.d(TAG, "Next-Gen Interstitial Ad loaded successfully")
-                    interstitialAd = ad
-                    isInterstitialLoading = false
+                    mainHandler.post {
+                        if (!adsAllowed) { ad.destroy(); isInterstitialLoading = false; settleStartup(StartupAdFormat.INTERSTITIAL); return@post }
+                        Log.d(TAG, "Next-Gen Interstitial Ad loaded successfully")
+                        interstitialAd = ad
+                        isInterstitialLoading = false
+                        settleStartup(StartupAdFormat.INTERSTITIAL)
+                    }
                 }
 
                 override fun onAdFailedToLoad(error: LoadAdError) {
-                    Log.w(TAG, "Next-Gen Interstitial Ad failed to load: ${error.message}")
-                    interstitialAd = null
-                    isInterstitialLoading = false
+                    mainHandler.post {
+                        Log.w(TAG, "Next-Gen Interstitial Ad failed to load: ${error.message}")
+                        interstitialAd = null
+                        isInterstitialLoading = false
+                        settleStartup(StartupAdFormat.INTERSTITIAL)
+                    }
                 }
             }
         )
@@ -372,8 +516,8 @@ object AdMobManager {
             return
         }
 
-        val currentTime = System.currentTimeMillis()
-        if (currentTime - lastInterstitialShowTimeMs < INTERSTITIAL_COOLDOWN_MS) {
+        val currentTime = SystemClock.elapsedRealtime()
+        if (lastInterstitialShowTimeMs != 0L && currentTime - lastInterstitialShowTimeMs < INTERSTITIAL_COOLDOWN_MS) {
             onComplete()
             return
         }
@@ -388,17 +532,17 @@ object AdMobManager {
         ad.adEventCallback = object : InterstitialAdEventCallback {
             override fun onAdDismissedFullScreenContent() {
                 isFullScreenShowing = false
-                appBackgroundTimestampMs = 0L
+                foregroundTracker.clear()
                 Log.d(TAG, "Next-Gen Interstitial Ad dismissed")
                 interstitialAd = null
-                lastInterstitialShowTimeMs = System.currentTimeMillis()
+                lastInterstitialShowTimeMs = SystemClock.elapsedRealtime()
                 loadInterstitialAd(activity.applicationContext)
                 mainHandler.post { onComplete() }
             }
 
             override fun onAdFailedToShowFullScreenContent(error: FullScreenContentError) {
                 isFullScreenShowing = false
-                appBackgroundTimestampMs = 0L
+                foregroundTracker.clear()
                 Log.w(TAG, "Next-Gen Interstitial Ad failed to show: ${error.message}")
                 interstitialAd = null
                 loadInterstitialAd(activity.applicationContext)
@@ -449,6 +593,15 @@ object AdMobManager {
             request,
             object : AdLoadCallback<RewardedAd> {
                 override fun onAdLoaded(ad: RewardedAd) {
+                    mainHandler.post {
+                        if (!adsAllowed) {
+                            ad.destroy()
+                            isRewardedLoading = false
+                            val callbacks = synchronized(rewardedLoadListeners) { rewardedLoadListeners.toList().also { rewardedLoadListeners.clear() } }
+                            callbacks.forEach { it.second?.invoke("Ads are unavailable.") }
+                            settleStartup(StartupAdFormat.REWARDED)
+                        return@post
+                    }
                     Log.d(TAG, "Next-Gen Rewarded Ad loaded successfully")
                     rewardedAd = ad
                     isRewardedLoading = false
@@ -457,22 +610,23 @@ object AdMobManager {
                         rewardedLoadListeners.clear()
                         copy
                     }
-                    mainHandler.post {
-                        listeners.forEach { it.first?.invoke() }
+                    listeners.forEach { it.first?.invoke() }
+                    settleStartup(StartupAdFormat.REWARDED)
                     }
                 }
 
                 override fun onAdFailedToLoad(error: LoadAdError) {
-                    Log.w(TAG, "Next-Gen Rewarded Ad failed to load: ${error.message} (code: ${error.code})")
-                    rewardedAd = null
-                    isRewardedLoading = false
-                    val listeners = synchronized(rewardedLoadListeners) {
-                        val copy = ArrayList(rewardedLoadListeners)
-                        rewardedLoadListeners.clear()
-                        copy
-                    }
                     mainHandler.post {
+                        Log.w(TAG, "Next-Gen Rewarded Ad failed to load: ${error.message} (code: ${error.code})")
+                        rewardedAd = null
+                        isRewardedLoading = false
+                        val listeners = synchronized(rewardedLoadListeners) {
+                            val copy = ArrayList(rewardedLoadListeners)
+                            rewardedLoadListeners.clear()
+                            copy
+                        }
                         listeners.forEach { it.second?.invoke(error.message) }
+                        settleStartup(StartupAdFormat.REWARDED)
                     }
                 }
             }
@@ -522,7 +676,7 @@ object AdMobManager {
         ad.adEventCallback = object : RewardedAdEventCallback {
             override fun onAdDismissedFullScreenContent() {
                 isFullScreenShowing = false
-                appBackgroundTimestampMs = 0L
+                foregroundTracker.clear()
                 Log.d(TAG, "Next-Gen Rewarded Ad dismissed. Confirmed: $rewardConfirmed")
                 // Automatically reload next Rewarded Ad after previous is dismissed
                 loadRewardedAd(activity.applicationContext)
@@ -539,7 +693,7 @@ object AdMobManager {
 
             override fun onAdFailedToShowFullScreenContent(error: FullScreenContentError) {
                 isFullScreenShowing = false
-                appBackgroundTimestampMs = 0L
+                foregroundTracker.clear()
                 Log.w(TAG, "Next-Gen Rewarded Ad failed to show: ${error.message}")
                 loadRewardedAd(activity.applicationContext)
                 mainHandler.post {
@@ -586,7 +740,7 @@ object AdMobManager {
         ad.adEventCallback = object : RewardedAdEventCallback {
             override fun onAdDismissedFullScreenContent() {
                 isFullScreenShowing = false
-                appBackgroundTimestampMs = 0L
+                foregroundTracker.clear()
                 loadRewardedAd(activity.applicationContext)
                 mainHandler.post {
                     if (rewardConfirmed && !isRewardGranted) {
@@ -600,7 +754,7 @@ object AdMobManager {
 
             override fun onAdFailedToShowFullScreenContent(error: FullScreenContentError) {
                 isFullScreenShowing = false
-                appBackgroundTimestampMs = 0L
+                foregroundTracker.clear()
                 Log.w(TAG, "Mala Rewarded Ad failed to show: ${error.message}")
                 loadRewardedAd(activity.applicationContext)
                 mainHandler.post {
@@ -647,7 +801,7 @@ object AdMobManager {
         ad.adEventCallback = object : RewardedAdEventCallback {
             override fun onAdDismissedFullScreenContent() {
                 isFullScreenShowing = false
-                appBackgroundTimestampMs = 0L
+                foregroundTracker.clear()
                 loadRewardedAd(activity.applicationContext)
                 mainHandler.post {
                     if (rewardConfirmed && !isRewardGranted) {
@@ -661,7 +815,7 @@ object AdMobManager {
 
             override fun onAdFailedToShowFullScreenContent(error: FullScreenContentError) {
                 isFullScreenShowing = false
-                appBackgroundTimestampMs = 0L
+                foregroundTracker.clear()
                 Log.w(TAG, "Wallpaper Rewarded Ad failed to show: ${error.message}")
                 loadRewardedAd(activity.applicationContext)
                 mainHandler.post {
@@ -680,24 +834,32 @@ object AdMobManager {
     // 4. NATIVE ADS
     // =========================================================================
 
-    // Each placement owns a separate ad and destroys it when leaving composition.
-    fun loadNativeAd(context: Context, onLoaded: ((NativeAd) -> Unit)? = null) {
-        if (!adsAllowed || onLoaded == null) return
+    // The startup cache transfers ownership once; later placements load separate ads.
+    fun loadNativeAd(
+        context: Context,
+        onFailed: (() -> Unit)? = null,
+        onLoaded: ((NativeAd) -> Unit)? = null
+    ) {
+        if (!adsAllowed || onLoaded == null) {
+            onFailed?.invoke()
+            return
+        }
+        nativeCache.take()?.let { onLoaded(it); return }
         val request = NativeAdRequest.Builder(
-            AdMobConfig.getNativeAdUnitId(),
-            listOf(NativeAd.NativeAdType.NATIVE)
+            AdMobConfig.getNativeAdUnitId(), listOf(NativeAd.NativeAdType.NATIVE)
         ).build()
         NativeAdLoader.load(request, object : NativeAdLoaderCallback {
             override fun onNativeAdLoaded(ad: NativeAd) {
                 mainHandler.post {
-                    if (adsAllowed) {
-                        Log.d(TAG, "Next-Gen Native Ad loaded successfully")
-                        onLoaded(ad)
-                    } else ad.destroy()
+                    if (adsAllowed) onLoaded(ad)
+                    else { ad.destroy(); onFailed?.invoke() }
                 }
             }
             override fun onAdFailedToLoad(error: LoadAdError) {
-                Log.w(TAG, "Next-Gen Native Ad failed to load: ${error.message}")
+                mainHandler.post {
+                    Log.w(TAG, "Native ad failed: ${error.message}")
+                    onFailed?.invoke()
+                }
             }
         })
     }

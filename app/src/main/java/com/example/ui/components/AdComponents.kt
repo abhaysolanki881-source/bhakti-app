@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.activity.compose.LocalActivity
 import android.content.Context
 import android.graphics.Typeface
 import android.util.Log
@@ -83,6 +84,7 @@ fun BannerAdView(
     modifier: Modifier = Modifier
 ) {
     if (!AdMobManager.adsAllowed) return
+    val activity = LocalActivity.current
 
     BoxWithConstraints(
         modifier = modifier
@@ -104,19 +106,29 @@ fun BannerAdView(
                         AdSize(320, 50)
                     }
                     adView.resize(adSize)
-                    val request = BannerAdRequest.Builder(AdMobConfig.getBannerAdUnitId(), adSize).build()
-                    adView.loadAd(
-                        request,
-                        object : AdLoadCallback<BannerAd> {
-                            override fun onAdLoaded(ad: BannerAd) {
-                                Log.d("BannerAdView", "Next-Gen BannerAd successfully displayed")
-                            }
-
-                            override fun onAdFailedToLoad(error: LoadAdError) {
-                                Log.w("BannerAdView", "Next-Gen BannerAd load failed: ${error.message}")
-                            }
+                    val cached = if (activity != null) AdMobManager.takeStartupBanner(widthDp) else null
+                    if (cached != null && activity != null) {
+                        try {
+                            adView.registerBannerAd(cached, activity)
+                        } catch (error: Exception) {
+                            cached.destroy()
+                            throw error
                         }
-                    )
+                    } else {
+                        val request = BannerAdRequest.Builder(AdMobConfig.getBannerAdUnitId(), adSize).build()
+                        adView.loadAd(
+                            request,
+                            object : AdLoadCallback<BannerAd> {
+                                override fun onAdLoaded(ad: BannerAd) {
+                                    Log.d("BannerAdView", "Next-Gen BannerAd successfully displayed")
+                                }
+
+                                override fun onAdFailedToLoad(error: LoadAdError) {
+                                    Log.w("BannerAdView", "Next-Gen BannerAd load failed: ${error.message}")
+                                }
+                            }
+                        )
+                    }
                 } catch (e: Exception) {
                     Log.e("BannerAdView", "Error initializing BannerAdView", e)
                 }

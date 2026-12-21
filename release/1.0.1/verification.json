@@ -17,5 +17,8 @@
   "artifact_name": "app-release.aab",
   "artifact_in_repository": false,
   "console_certificate_comparison": "Pending until upload key activation",
-  "uploaded_to_google_play": false
+  "uploaded_to_google_play": false,
+  "signed_artifact_source_commit": "a527cf73a1a0f6ee20e91f14f979ec5ea07f324f",
+  "signed_artifact_includes_startup_update": false,
+  "note": "This record identifies the earlier signed release candidate. The startup/size changes need a freshly signed AAB before distribution."
 }

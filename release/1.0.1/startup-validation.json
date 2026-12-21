@@ -1,0 +1,50 @@
+{
+  "application_id": "com.aistudio.bhaktisagar.gjdwkp",
+  "version_name": "1.0.1",
+  "version_code": 2,
+  "startup_wait_limit_ms": 8000,
+  "startup_only": true,
+  "formats_preloaded": [
+    "app_open",
+    "banner",
+    "interstitial",
+    "native",
+    "rewarded"
+  ],
+  "unit_tests": {
+    "total": 29,
+    "failures": 0,
+    "errors": 0
+  },
+  "lint": {
+    "debug": {
+      "errors": 0,
+      "warnings": 58
+    },
+    "release": {
+      "errors": 0,
+      "warnings": 58
+    }
+  },
+  "bundletool_validation": "PASS",
+  "validation_bundle_signed": false,
+  "validation_bundle_distributable": false,
+  "previous_signed_bundle_bytes": 55153995,
+  "current_unsigned_bundle_bytes": 54613309,
+  "baseline_sizes": {
+    "bundle_bytes": 55153995,
+    "dex_compressed_bytes": 3919998,
+    "app_payload_compressed_bytes": 49786333
+  },
+  "optimized_sizes": {
+    "bundle_bytes": 54613309,
+    "dex_compressed_bytes": 3696567,
+    "app_payload_compressed_bytes": 49514426
+  },
+  "dex_bytes_saved": 223431,
+  "payload_bytes_saved": 271907,
+  "validation_bundle_sha256": "0B8534DEEAB286D43982FF48E9A4E1B7CAB5CC1C8BFDBCEFA9A6D6B3852B29D6",
+  "fresh_signed_bundle_required": true,
+  "live_ad_serving_tested": false,
+  "google_play_upload_performed": false
+}

@@ -14,18 +14,14 @@
 }
 -dontwarn androidx.room.**
 
-# Keep AdMob Config and Managers
--keep class com.example.ads.** { *; }
--keep class com.example.services.** { *; }
+# App ad/service classes are referenced directly and may be shrunk/optimized.
 
-# Google Next-Gen Mobile Ads SDK & UMP Consent SDK
--keep class com.google.android.libraries.ads.mobile.sdk.** { *; }
+# Google Next-Gen SDK supplies its own reflection/mediation consumer rules.
+# Keep the existing UMP rules while allowing unused SDK APIs to shrink.
 -dontwarn com.google.android.libraries.ads.mobile.sdk.**
 -keep class com.google.android.ump.** { *; }
 -dontwarn com.google.android.ump.**
--keep class com.google.android.gms.ads.** { *; }
 -dontwarn com.google.android.gms.ads.**
--keep class com.google.ads.** { *; }
 -dontwarn com.google.ads.**
 
 # Keep Kotlin Coroutines & Reflection metadata
