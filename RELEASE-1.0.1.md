@@ -39,3 +39,11 @@ Initialization callbacks are retained while consent/SDK initialization is in fli
 Release PNG crunching is enabled, and redundant blanket keep rules for directly referenced app ad/service classes and SDK APIs are removed. SDK consumer rules and existing ViewModel/Room/data safeguards remain. Audio, image source assets, UI features, and stored data schemas are unchanged.
 
 The signed AAB fingerprint in `release/1.0.1/verification.json` belongs to the previous release candidate (`a527cf7`), not these new startup changes. Build validation for this update is recorded separately. A new signed release is required before distributing this source update.
+
+## Existing screen-placement loading update
+
+All 15 existing banner and 12 existing native call sites keep their placement and conditional visibility. Native placements now use a per-placement lifecycle-aware loader: no overlapping requests, up to three attempts, 10/20-second retry backoff, a 20-second request timeout, and late-result disposal. Pausing stops scheduled retries while an already loaded ad is retained. Screen disposal removes lifecycle observers, pending retries, and owned ad resources. Native requests use application context.
+
+Banner views load once when their screen resumes, reuse a compatible startup prefetch, rebuild for width changes, and keep the AdMob unit’s configured Google-optimized automatic refresh. No second manual banner refresh loop is added. No navigation loading gate or new ad placements were introduced. Existing full-screen ad event wiring remains unchanged.
+
+An ad request or retry cannot guarantee fill or account approval. Native list ads load when their lazy item is composed; inactive/uncomposed pages do not eagerly request all ads. A freshly signed release is still required before distributing these source changes.

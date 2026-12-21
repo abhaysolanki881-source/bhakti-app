@@ -46,5 +46,8 @@
   "validation_bundle_sha256": "0B8534DEEAB286D43982FF48E9A4E1B7CAB5CC1C8BFDBCEFA9A6D6B3852B29D6",
   "fresh_signed_bundle_required": true,
   "live_ad_serving_tested": false,
-  "google_play_upload_performed": false
+  "google_play_upload_performed": false,
+  "validated_source_commit": "80df062433de31284899a98afb99aab4333066fc",
+  "includes_all_screen_placement_retry_update": false,
+  "scope_note": "Startup/size baseline from 80df062. The later placement-loading validation is recorded separately."
 }

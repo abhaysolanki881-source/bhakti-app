@@ -1,6 +1,8 @@
 package com.example.ui.components
 
 import androidx.activity.compose.LocalActivity
+import android.os.Handler
+import android.os.Looper
 import android.content.Context
 import android.graphics.Typeface
 import android.util.Log
@@ -46,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -59,6 +62,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.ads.PlacementAdLoader
 import com.example.ads.AdMobConfig
 import com.example.ads.AdMobManager
 import com.example.ui.strings.AppStrings
@@ -79,67 +86,91 @@ import com.google.android.libraries.ads.mobile.sdk.nativead.NativeAdView
  * Reusable Adaptive Banner Ad container for Jetpack Compose.
  * Resizes dynamically according to screen width and anchors cleanly without layout jumps.
  */
+private class AdPlacementBinding {
+    var dispose: (() -> Unit)? = null
+    fun close() {
+        val action = dispose
+        dispose = null
+        runCatching { action?.invoke() }.onFailure { Log.w("AdPlacementBinding", "Ad cleanup failed", it) }
+    }
+}
+
 @Composable
-fun BannerAdView(
-    modifier: Modifier = Modifier
-) {
+fun BannerAdView(modifier: Modifier = Modifier) {
     if (!AdMobManager.adsAllowed) return
     val activity = LocalActivity.current
-
+    val context = LocalContext.current
+    val owner = LocalLifecycleOwner.current
     BoxWithConstraints(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 50.dp)
+        modifier = modifier.fillMaxWidth().heightIn(min = 50.dp)
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
             .testTag("banner_ad_container"),
         contentAlignment = Alignment.Center
     ) {
         val widthDp = maxWidth.value.toInt().coerceAtLeast(1)
-        AndroidView(
-            modifier = Modifier.fillMaxWidth(),
-            factory = { ctx ->
-                val adView = AdView(ctx)
-                try {
-                    val adSize = try {
+        key(context, owner, activity, widthDp) {
+            val binding = remember { AdPlacementBinding() }
+            DisposableEffect(binding) { onDispose { binding.close() } }
+            AndroidView(
+                modifier = Modifier.fillMaxWidth(),
+                factory = { ctx ->
+                    val view = AdView(ctx)
+                    val size = try {
                         AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(ctx, widthDp)
-                    } catch (_: Exception) {
-                        AdSize(320, 50)
-                    }
-                    adView.resize(adSize)
-                    val cached = if (activity != null) AdMobManager.takeStartupBanner(widthDp) else null
-                    if (cached != null && activity != null) {
-                        try {
-                            adView.registerBannerAd(cached, activity)
-                        } catch (error: Exception) {
-                            cached.destroy()
-                            throw error
-                        }
-                    } else {
-                        val request = BannerAdRequest.Builder(AdMobConfig.getBannerAdUnitId(), adSize).build()
-                        adView.loadAd(
-                            request,
-                            object : AdLoadCallback<BannerAd> {
-                                override fun onAdLoaded(ad: BannerAd) {
-                                    Log.d("BannerAdView", "Next-Gen BannerAd successfully displayed")
-                                }
-
-                                override fun onAdFailedToLoad(error: LoadAdError) {
-                                    Log.w("BannerAdView", "Next-Gen BannerAd load failed: ${error.message}")
-                                }
+                    } catch (_: Exception) { AdSize(320, 50) }
+                    view.resize(size)
+                    var disposed = false
+                    var requested = false
+                    val mainHandler = Handler(Looper.getMainLooper())
+                    fun requestOnce() {
+                        if (disposed || requested || !AdMobManager.adsAllowed) return
+                        requested = true
+                        val cached = if (activity != null) AdMobManager.takeStartupBanner(widthDp) else null
+                        if (cached != null && activity != null) {
+                            try {
+                                view.registerBannerAd(cached, activity)
+                                return
+                            } catch (error: Exception) {
+                                cached.destroy()
+                                Log.w("BannerAdView", "Cached banner unavailable", error)
                             }
-                        )
+                        }
+                        try {
+                            view.loadAd(
+                                BannerAdRequest.Builder(AdMobConfig.getBannerAdUnitId(), size).build(),
+                                object : AdLoadCallback<BannerAd> {
+                                    override fun onAdLoaded(ad: BannerAd) {
+                                        mainHandler.post {
+                                            if (disposed) ad.destroy()
+                                            else Log.d("BannerAdView", "Banner loaded for active placement")
+                                        }
+                                    }
+                                    override fun onAdFailedToLoad(adError: LoadAdError) {
+                                        // This unit has AdMob auto-refresh enabled. The SDK owns retries.
+                                        Log.w("BannerAdView", "Banner failed; SDK auto-refresh retained: ${adError.message}")
+                                    }
+                                }
+                            )
+                        } catch (error: Exception) {
+                            requested = false
+                            Log.w("BannerAdView", "Banner request unavailable", error)
+                        }
                     }
-                } catch (e: Exception) {
-                    Log.e("BannerAdView", "Error initializing BannerAdView", e)
-                }
-                adView
-            },
-            onRelease = { adView ->
-                try {
-                    adView.destroy()
-                } catch (_: Exception) {}
-            }
-        )
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_RESUME) requestOnce()
+                    }
+                    owner.lifecycle.addObserver(observer)
+                    binding.dispose = {
+                        disposed = true
+                        owner.lifecycle.removeObserver(observer)
+                        view.destroy()
+                    }
+                    if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) requestOnce()
+                    view
+                },
+                onRelease = { binding.close() }
+            )
+        }
     }
 }
 
@@ -165,6 +196,37 @@ fun BottomBannerAd(modifier: Modifier = Modifier) {
     }
 }
 
+@Composable
+private fun rememberPlacementNativeAd(): NativeAd? {
+    val context = LocalContext.current.applicationContext
+    val owner = LocalLifecycleOwner.current
+    val allowed = AdMobManager.adsAllowed
+    var ad by remember(context) { mutableStateOf<NativeAd?>(null) }
+    DisposableEffect(context, owner, allowed) {
+        if (!allowed) {
+            ad = null
+            onDispose {}
+        } else {
+            val loader = PlacementAdLoader<NativeAd>(
+                request = { loaded, failed -> AdMobManager.loadNativeAd(context, failed, loaded) },
+                destroy = { it.destroy() },
+                onAdChanged = { ad = it }
+            )
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> loader.resume()
+                    Lifecycle.Event.ON_PAUSE -> loader.pause()
+                    else -> Unit
+                }
+            }
+            owner.lifecycle.addObserver(observer)
+            if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) loader.resume()
+            onDispose { owner.lifecycle.removeObserver(observer); loader.close() }
+        }
+    }
+    return if (allowed) ad else null
+}
+
 /**
  * Dedicated Next-Gen Native Ad Card for content feeds (Home, Bhajans, Gita chapters, Temples).
  * Complies with Google AdMob policy with clear "Ad • પ્રાયોજિત" badge, headline, body, and CTA.
@@ -173,32 +235,7 @@ fun BottomBannerAd(modifier: Modifier = Modifier) {
 fun NativeAdCard(
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    var nativeAd by remember { mutableStateOf<NativeAd?>(null) }
-
-    val adsAllowed = AdMobManager.adsAllowed
-    DisposableEffect(context, adsAllowed) {
-        var disposed = false
-        var ownedAd: NativeAd? = null
-        if (adsAllowed) {
-            AdMobManager.loadNativeAd(context) { ad ->
-                if (disposed) ad.destroy()
-                else {
-                    ownedAd = ad
-                    nativeAd = ad
-                }
-            }
-        }
-        onDispose {
-            disposed = true
-            ownedAd?.destroy()
-            nativeAd = null
-        }
-    }
-
-    if (!adsAllowed || nativeAd == null) {
-        return
-    }
+    val nativeAd = rememberPlacementNativeAd() ?: return
 
     Card(
         modifier = modifier
@@ -214,7 +251,7 @@ fun NativeAdCard(
         AndroidView(
             modifier = Modifier.fillMaxWidth(),
             factory = { ctx ->
-                createNativeAdView(ctx, nativeAd!!, isCompact = false)
+                createNativeAdView(ctx, nativeAd, isCompact = false)
             },
             onRelease = { view ->
                 try {
@@ -232,32 +269,7 @@ fun NativeAdCard(
 fun InlineNativeAd(
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    var nativeAd by remember { mutableStateOf<NativeAd?>(null) }
-
-    val adsAllowed = AdMobManager.adsAllowed
-    DisposableEffect(context, adsAllowed) {
-        var disposed = false
-        var ownedAd: NativeAd? = null
-        if (adsAllowed) {
-            AdMobManager.loadNativeAd(context) { ad ->
-                if (disposed) ad.destroy()
-                else {
-                    ownedAd = ad
-                    nativeAd = ad
-                }
-            }
-        }
-        onDispose {
-            disposed = true
-            ownedAd?.destroy()
-            nativeAd = null
-        }
-    }
-
-    if (!adsAllowed || nativeAd == null) {
-        return
-    }
+    val nativeAd = rememberPlacementNativeAd() ?: return
 
     Card(
         modifier = modifier
@@ -273,7 +285,7 @@ fun InlineNativeAd(
         AndroidView(
             modifier = Modifier.fillMaxWidth(),
             factory = { ctx ->
-                createNativeAdView(ctx, nativeAd!!, isCompact = true)
+                createNativeAdView(ctx, nativeAd, isCompact = true)
             },
             onRelease = { view ->
                 try {

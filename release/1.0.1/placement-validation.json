@@ -1,0 +1,31 @@
+{
+  "scope": "Existing configured screen ad loading; no placement or screen behavior changes",
+  "banner_call_sites": 15,
+  "native_call_sites": 12,
+  "tests": {
+    "tests": 38,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "lint": {
+    "debug": {
+      "Error": 0,
+      "Warning": 58,
+      "Fatal": 0
+    },
+    "release": {
+      "Error": 0,
+      "Warning": 58,
+      "Fatal": 0
+    }
+  },
+  "assembleDebug": "passed",
+  "compileReleaseKotlin": "passed",
+  "signed_release_rebuilt": false,
+  "device_live_fill_verified": false,
+  "known_tooling_output": "KSP emitted a background AWT exception; Gradle completed successfully. Existing deprecation/compiler warnings remain.",
+  "startup": "Existing five-format preload gate, maximum eight seconds; not all future screen placements are preloaded",
+  "native_retry": "Three attempts per placement instance, 10/20-second backoff, 20-second request timeout",
+  "banner_refresh": "Existing AdMob SDK automatic refresh, no competing manual loop"
+}
